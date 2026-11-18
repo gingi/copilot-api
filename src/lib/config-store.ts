@@ -5,12 +5,20 @@ import fs from "node:fs"
 import type { TokenUsagePricingConfig } from "~/lib/token-usage/pricing"
 
 import { writeFileAtomically } from "./atomic-file"
+import {
+  normalizeApiKeyRecord,
+  normalizeApiKeyRecords,
+  type GatewayApiKeyConfig,
+} from "./api-key-config"
 import { isGitHubCopilotAvailable } from "./github-copilot-provider"
 import { PATHS } from "./paths"
 
 export interface AppConfig {
   auth?: {
+    /** Legacy migration source; ignored after apiKeyConfigs is present. */
     apiKeys?: Array<string>
+    apiKeyConfigs?: Array<GatewayApiKeyConfig>
+    isolateApiKeyUsage?: boolean
     adminApiKey?: string
   }
   providers?: Record<string, ProviderConfig>
@@ -26,6 +34,7 @@ export interface AppConfig {
   >
   useMessagesApi?: boolean
   useResponsesApiWebSocket?: boolean
+  codexMultiAgentV1?: boolean
   // Copilot model IDs that must not request output.encrypted_content.
   noEncryptedOutputModels?: Array<string>
   upstreamTransport?: UpstreamTransportConfig
@@ -40,10 +49,6 @@ export interface AppConfig {
   // via /responses. Leave unset to disable (the tool is then stripped).
   // Mixing web_search with other tools is not supported.
   messageApiWebSearchModel?: string
-  // Top-level image routes stay on the OpenAI/Codex path until these are set
-  // to an xai/model alias. Only the xAI Imagine API is supported.
-  imageGenerationModel?: string
-  imageEditModel?: string
   // Model used for Claude Code background security-monitor requests on
   // /v1/messages and provider message APIs: requests without tools, with
   // `stop_sequences: ["</block>"]` and a system block starting with
@@ -56,6 +61,8 @@ export interface AppConfig {
   // the override.
   claudeAutoModel?: string
   claudeTokenMultiplier?: number
+  // Days of token_usage_events to keep. Unset means keep every row.
+  tokenUsageRetentionDays?: number
 }
 
 export interface SmallModelsConfig {
@@ -161,7 +168,7 @@ export const defaultOpencodeModelContextWindow = 400_000
 
 export const defaultConfig: AppConfig = {
   auth: {
-    apiKeys: [],
+    apiKeyConfigs: [],
   },
   providers: {},
   modelMappings: {
@@ -177,6 +184,7 @@ export const defaultConfig: AppConfig = {
   modelResponsesApiCompactThresholds,
   useMessagesApi: true,
   useResponsesApiWebSocket: true,
+  codexMultiAgentV1: false,
   noEncryptedOutputModels: [],
   upstreamTransport: defaultUpstreamTransportConfig,
   useResponsesApiWebSearch: true,
@@ -243,7 +251,10 @@ function readConfigFromDisk(): AppConfig {
   }
 
   try {
-    return JSON.parse(raw) as AppConfig
+    const config = JSON.parse(raw) as AppConfig
+    const migrated = migrateApiKeyConfig(config)
+    if (migrated !== config) writeConfigToDisk(migrated)
+    return migrated
   } catch (error) {
     // Fail closed: falling back to the default config here would let the
     // startup merge overwrite the corrupt file (discarding providers, API
@@ -261,7 +272,12 @@ export function readEditableConfigFromDisk(): AppConfig {
     if (!raw.trim()) {
       return {}
     }
-    return migrateProviderAgentModels(JSON.parse(raw) as AppConfig).mergedConfig
+    const config = migrateProviderAgentModels(
+      JSON.parse(raw) as AppConfig,
+    ).mergedConfig
+    const migrated = migrateApiKeyConfig(config)
+    if (migrated !== config) writeConfigToDisk(migrated)
+    return migrated
   } catch (error) {
     if (isNodeError(error) && error.code === "ENOENT") {
       return {}
@@ -274,7 +290,9 @@ export function readEditableConfigFromDisk(): AppConfig {
 }
 
 export function writeConfigToDisk(config: AppConfig): void {
-  const { mergedConfig } = migrateProviderAgentModels(config)
+  const { mergedConfig } = migrateProviderAgentModels(
+    migrateApiKeyConfig(config),
+  )
   writeFileAtomically(
     PATHS.CONFIG_PATH,
     `${JSON.stringify(mergedConfig, null, 2)}\n`,
@@ -292,7 +310,12 @@ export function setConfiguredApiKeys(apiKeys: Array<string>): Array<string> {
     ...editableConfig,
     auth: {
       ...editableConfig.auth,
-      apiKeys: uniqueKeys,
+      apiKeyConfigs: uniqueKeys.map(
+        (key) =>
+          normalizeApiKeyRecords(editableConfig.auth?.apiKeyConfigs).find(
+            (entry) => entry.key === key,
+          ) ?? normalizeApiKeyRecord(key),
+      ),
     },
   })
   reloadConfig()
@@ -317,10 +340,6 @@ function mergeDefaultConfig(inputConfig: AppConfig): {
   const defaultModelReasoningEfforts = defaultConfig.modelReasoningEfforts ?? {}
   const contextManagement = normalizeContextManagementConfig(
     config.contextManagement,
-  )
-  const opencodeModelContextWindow = positiveIntegerOrDefault(
-    config.opencodeModelContextWindow,
-    defaultOpencodeModelContextWindow,
   )
   const {
     changed: upstreamTransportMigrated,
@@ -355,8 +374,6 @@ function mergeDefaultConfig(inputConfig: AppConfig): {
   const hasResponsesApiCompactThresholdChanges =
     missingResponsesApiCompactThresholdModels.length > 0
   const hasContextManagementChanges = missingContextManagementKeys.length > 0
-  const hasOpencodeModelContextWindowChanges =
-    config.opencodeModelContextWindow !== opencodeModelContextWindow
   const hasUpstreamTransportChanges = Object.entries(upstreamTransport).some(
     ([key, value]) =>
       migratedUpstreamTransport[key as keyof UpstreamTransportConfig] !== value,
@@ -368,7 +385,6 @@ function mergeDefaultConfig(inputConfig: AppConfig): {
     && !hasReasoningEffortChanges
     && !hasResponsesApiCompactThresholdChanges
     && !hasContextManagementChanges
-    && !hasOpencodeModelContextWindowChanges
     && !hasUpstreamTransportChanges
     && !upstreamTransportMigrated
     && !agentModelsMigrated
@@ -398,7 +414,6 @@ function mergeDefaultConfig(inputConfig: AppConfig): {
         ...defaultContextManagementConfig,
         ...contextManagement,
       },
-      opencodeModelContextWindow,
       extraPrompts: {
         ...defaultExtraPrompts,
         ...extraPrompts,
@@ -611,6 +626,27 @@ export function isResponsesApiWebSocketEnabled(): boolean {
   return config.useResponsesApiWebSocket ?? true
 }
 
+export function resolveTokenUsageRetentionDays(value: unknown): number | null {
+  if (value === undefined || value === null || value === "") {
+    return null
+  }
+
+  if (typeof value !== "number" || !Number.isInteger(value) || value <= 0) {
+    consola.warn(
+      "Invalid tokenUsageRetentionDays config. Expected a positive integer, or omit the field to keep all usage history.",
+    )
+    return null
+  }
+
+  return value
+}
+
+export function getTokenUsageRetentionDays(
+  config: AppConfig = getConfig(),
+): number | null {
+  return resolveTokenUsageRetentionDays(config.tokenUsageRetentionDays)
+}
+
 export function getOpencodeModelContextWindow(): number {
   return positiveIntegerOrDefault(
     getConfig().opencodeModelContextWindow,
@@ -711,4 +747,54 @@ export function getClaudeAutoModel(
 export function getClaudeTokenMultiplier(): number {
   const config = getConfig()
   return config.claudeTokenMultiplier ?? 1.15
+}
+
+// Retain the old field for reference. Presence of the new field, including an
+// empty array, means migration has finished and old keys must never be revived.
+export function migrateApiKeyConfig(config: AppConfig): AppConfig {
+  if (
+    !config.auth
+    || Object.hasOwn(config.auth, "apiKeyConfigs")
+    || !Object.hasOwn(config.auth, "apiKeys")
+  )
+    return config
+  const old = config.auth.apiKeys
+  if (
+    !Array.isArray(old)
+    || old.some((key: unknown) => typeof key !== "string")
+  )
+    throw new Error("Legacy auth.apiKeys must be an array of strings")
+  const apiKeyConfigs = normalizeApiKeyRecords(old)
+  return { ...config, auth: { ...config.auth, apiKeyConfigs } }
+}
+
+export function upsertConfiguredApiKey(
+  value: GatewayApiKeyConfig,
+): GatewayApiKeyConfig {
+  const key = normalizeApiKeyRecord(value)
+  const config = readEditableConfigFromDisk()
+  const entries = normalizeApiKeyRecords(config.auth?.apiKeyConfigs)
+  if (entries.some((entry) => entry.id !== key.id && entry.key === key.key))
+    throw new Error("API key is already configured")
+  const index = entries.findIndex((entry) => entry.id === key.id)
+  if (index < 0) entries.push(key)
+  else entries[index] = key
+  writeConfigToDisk({
+    ...config,
+    auth: { ...config.auth, apiKeyConfigs: entries },
+  })
+  reloadConfig()
+  return key
+}
+
+export function removeConfiguredApiKey(id: string): void {
+  const config = readEditableConfigFromDisk()
+  const entries = normalizeApiKeyRecords(config.auth?.apiKeyConfigs).filter(
+    (key) => key.id !== id,
+  )
+  writeConfigToDisk({
+    ...config,
+    auth: { ...config.auth, apiKeyConfigs: entries },
+  })
+  reloadConfig()
 }

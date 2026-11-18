@@ -11,20 +11,22 @@ import {
 import { normalizeSettings } from '../electron/settings-store'
 
 describe('Bun runtime detection', () => {
-  test.each(['1.4.0', '1.4.3', '1.5.0', '2.0.0', '1.4.0+build.1', ' 1.4.0\n'])(
+  test.each(['1.4.4', '1.4.5', '1.5.0', '2.0.0', '1.4.4+build.1', ' 1.4.4\n'])(
     'accepts supported stable version %s',
     (version) => {
       expect(isSupportedBunVersion(version)).toBe(true)
     },
   )
   test.each([
+    '1.4.0',
+    '1.4.3',
     '1.3.99',
     '0.4.0',
-    '1.4.0-canary.1',
+    '1.4.4-canary.1',
     '1.4',
     'garbage',
     '',
-    '1.4.0\n2.0.0',
+    '1.4.4\n2.0.0',
   ])('rejects unsupported or invalid version %s', (version) => {
     expect(isSupportedBunVersion(version)).toBe(false)
   })
@@ -69,6 +71,50 @@ describe('Bun runtime detection', () => {
       'C:\\Users\\test\\AppData\\Roaming\\npm\\node_modules\\bun\\bin\\bun.exe',
       'C:\\Users\\test\\AppData\\Local\\Microsoft\\WinGet\\Links\\bun.exe',
     ])
+  })
+
+  test('skips nvm-windows 2 shim and launches the real Bun', async () => {
+    const nvmRoot = 'C:\\Users\\test\\AppData\\Local\\Author Software\\nvm'
+    const installs = path.win32.join(nvmRoot, 'installs')
+    const shim = path.win32.join(nvmRoot, '.shim', 'bun.exe')
+    const real = path.win32.join(
+      installs,
+      'v24.22.2',
+      'node_modules',
+      'bun',
+      'bin',
+      'bun.exe',
+    )
+    const checked: string[] = []
+    const options = {
+      env: {
+        Path: [path.win32.join(nvmRoot, '.shim'), 'D:\\tools\\.shim'].join(';'),
+        NVM_SYMLINK: path.win32.join(nvmRoot, '.shim'),
+        LOCALAPPDATA: 'C:\\Users\\test\\AppData\\Local',
+      },
+      homeDir: 'C:\\Users\\test',
+      platform: 'win32' as const,
+      readDirectory: async (directory: string) => {
+        if (directory === installs) return ['v24.22.2']
+        throw new Error('ENOENT')
+      },
+      getVersion: async (candidate: string) => {
+        checked.push(candidate)
+        if (candidate === real || candidate === shim) return '1.4.4'
+        throw new Error('ENOENT')
+      },
+    }
+
+    const candidates = await getBunCandidates(options)
+    expect(candidates).not.toContain(shim)
+    expect(candidates).toContain('D:\\tools\\.shim\\bun.exe')
+    expect(candidates).toContain(real)
+    expect(await detectBunRuntime(options)).toEqual({
+      available: true,
+      version: '1.4.4',
+      path: real,
+    })
+    expect(checked).not.toContain(shim)
   })
 
   test('ignores relative BUN_INSTALL and handles an absent PATH', async () => {
@@ -196,12 +242,12 @@ describe('Bun runtime detection', () => {
         },
         getVersion: async (candidate) => {
           if (candidate !== executable) throw new Error('ENOENT')
-          return '1.4.0'
+          return '1.4.4'
         },
       })
       expect(result).toEqual({
         available: true,
-        version: '1.4.0',
+        version: '1.4.4',
         path: executable,
       })
     })
@@ -229,13 +275,13 @@ describe('Bun runtime detection', () => {
       getVersion: async (candidate) => {
         checked.push(candidate)
         if (candidate.endsWith('/v24.9.0/bin/bun')) return '1.3.14'
-        if (candidate.endsWith('/v24.2.0/bin/bun')) return '1.4.0'
+        if (candidate.endsWith('/v24.2.0/bin/bun')) return '1.4.4'
         throw new Error('ENOENT')
       },
     })
     expect(result).toEqual({
       available: true,
-      version: '1.4.0',
+      version: '1.4.4',
       path: '/users/test/.nvm/versions/node/v24.2.0/bin/bun',
     })
     expect(
@@ -307,12 +353,12 @@ describe('Bun runtime detection', () => {
       getVersion: async (candidate) => {
         checked.push(candidate)
         if (candidate === '/missing/bun') throw new Error('ENOENT')
-        return candidate === '/old/bun' ? '1.3.14' : '1.4.0\n'
+        return candidate === '/old/bun' ? '1.3.14' : '1.4.4\n'
       },
     })
     expect(result).toEqual({
       available: true,
-      version: '1.4.0',
+      version: '1.4.4',
       path: '/supported/bun',
     })
     expect(checked).toEqual(['/missing/bun', '/old/bun', '/supported/bun'])
@@ -345,6 +391,7 @@ describe('Bun runtime detection', () => {
     ).toEqual({ available: false })
   })
 
+  // Copying and scanning a native executable can exceed Bun's default 5s deadline.
   test('executes native Bun in an npm/nvm installation with spaces and no PATH', async () => {
     const homeDir = await fs.mkdtemp(path.join(os.tmpdir(), 'copilot bun nvm '))
     try {
@@ -390,7 +437,7 @@ describe('Bun runtime detection', () => {
     } finally {
       await fs.rm(homeDir, { recursive: true, force: true })
     }
-  })
+  }, 30000)
 
   test('defaults new installations to Bun and migrates legacy settings to Node', () => {
     expect(normalizeSettings(null).serverRuntime).toBe('bun')

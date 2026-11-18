@@ -8,12 +8,18 @@ import type { BunRuntimeStatus } from '../src/types/ipc'
 
 const execFileAsync = promisify(execFile)
 
+const MINIMUM_BUN_VERSION = [1, 4, 4] as const
+
 export function isSupportedBunVersion(version: string): boolean {
   const match = /^(\d+)\.(\d+)\.(\d+)(?:\+[\w.-]+)?$/.exec(version.trim())
   if (!match) return false
-  const major = Number(match[1])
-  const minor = Number(match[2])
-  return major > 1 || (major === 1 && minor >= 4)
+  const parts = [Number(match[1]), Number(match[2]), Number(match[3])]
+  for (const [index, minimum] of MINIMUM_BUN_VERSION.entries()) {
+    const part = parts[index] ?? 0
+    if (part > minimum) return true
+    if (part < minimum) return false
+  }
+  return true
 }
 
 interface BunDetectionOptions {
@@ -43,6 +49,13 @@ async function getNvmBinDirectories({
         paths.join(
           env.LOCALAPPDATA ?? paths.join(homeDir, 'AppData', 'Local'),
           'nvm',
+        ),
+        // nvm-windows 2 stores Node versions below this fixed location.
+        paths.join(
+          env.LOCALAPPDATA ?? paths.join(homeDir, 'AppData', 'Local'),
+          'Author Software',
+          'nvm',
+          'installs',
         ),
       ]
     : [
@@ -89,6 +102,13 @@ export async function getBunCandidates({
   const candidates: string[] = []
   const addBinDirectory = (directory: string | undefined) => {
     if (!directory || !paths.isAbsolute(directory)) return
+    // nvm-windows 2's .shim/bun.exe is a proxy that starts Bun as a grandchild.
+    if (
+      windows
+      && paths.basename(directory).toLowerCase() === '.shim'
+      && paths.basename(paths.dirname(directory)).toLowerCase() === 'nvm'
+    )
+      return
     candidates.push(paths.join(directory, executable))
     if (windows) {
       // npm exposes bun.cmd here; execFile/spawn need the package's native exe.

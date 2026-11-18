@@ -15,6 +15,7 @@ Start with the [quick start](../../../README.md#quick-start), then choose the gu
 | [systemd User Service](systemd.md) | Linux service installation, manual setup, updates, and removal |
 | [Desktop App](desktop.md) | Installation, accounts, and advanced settings |
 | [Plugins and Tool Search](integrations.md) | Claude Code / OpenCode plugins and the MCP tool search bridge |
+| [Gateway event plugins](gateway-plugins.md) | Observe request state, timing, and usage with server-side plugins |
 | [Usage Monitoring](usage.md) | Usage dashboard, token history, and quota monitoring |
 | [CLI Reference](cli.md) | Commands, options, and request examples |
 | [Configuration Reference](configuration.md) | config.json options, model routing, and transport settings |

@@ -24,7 +24,11 @@ import {
   type ResponsesReasoningEffort,
 } from "~/lib/reasoning-effort"
 
-import { isMessagesReasoningId } from "./messages-translation"
+import {
+  decodeMessagesCompaction,
+  isMessagesReasoningId,
+} from "./messages-translation"
+import { COMPACTION_REPLAY_PROMPT } from "./messages-translation/constants"
 
 export const RESPONSES_ENDPOINT = "/responses"
 export const RESPONSES_WS_ENDPOINT = "ws:/responses"
@@ -50,6 +54,14 @@ export const normalizeResponsesReasoningEffort = (
   const requestedEffort = payload.reasoning.effort
   payload.reasoning.effort = resolvedEffort
   return { from: requestedEffort, to: resolvedEffort }
+}
+
+export const applyDefaultReasoningSummary = (
+  payload: ResponsesPayload,
+): void => {
+  if (payload.reasoning?.effort && payload.reasoning.summary === undefined) {
+    payload.reasoning.summary = "auto"
+  }
 }
 
 export const responsesUtilsDependencies = {
@@ -225,14 +237,6 @@ export const sanitizeOversizedInputImages = (
     payload.input,
     (image) => image.decodedBytes > limit,
   )
-}
-
-export const sanitizeAllInputImages = (payload: ResponsesPayload): number => {
-  if (!Array.isArray(payload.input)) {
-    return 0
-  }
-
-  return sanitizeInputImages(payload.input, () => true)
 }
 
 export const normalizeInputImageDetails = (
@@ -432,6 +436,32 @@ export const filterReasoningForTransport = (
   payload.input = payload.input.filter((item) => {
     if (item.type !== "reasoning") return true
     return isMessagesReasoningId(item.id) === useMessagesFallback
+  })
+}
+
+export const replayMessagesCompactionForResponses = (
+  payload: ResponsesPayload,
+): void => {
+  if (!Array.isArray(payload.input)) return
+
+  payload.input = payload.input.map((item) => {
+    if (
+      item.type !== "compaction"
+      || typeof item.encrypted_content !== "string"
+    ) {
+      return item
+    }
+
+    const summary = decodeMessagesCompaction(item.encrypted_content)
+    if (summary === null) return item
+
+    // Messages checkpoints contain our encoded text, not upstream ciphertext.
+    // Native Responses backends must receive the summary as a regular message.
+    return {
+      type: "message",
+      role: "user",
+      content: `${COMPACTION_REPLAY_PROMPT}${summary}`,
+    }
   })
 }
 
