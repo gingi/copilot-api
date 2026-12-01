@@ -12,3 +12,17 @@ export interface GatewayApiKeyConfig {
     amount: number
   }
 }
+
+export interface ApiKeyQuotaBucket {
+  api_key_id: string
+  period: ApiKeyQuotaPeriod
+  period_start_ms: number
+  used_cost_nanos: number
+}
+
+export interface ApiKeyQuotaUsage {
+  id: string
+  usedAmount: number
+  remainingAmount: number | null
+  resetsAt: number | null
+}

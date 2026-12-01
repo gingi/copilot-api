@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron'
 import type {
   AppUpdateStatus,
   ServerLogRecord,
+  ThemePreference,
   XaiAuthInfo,
 } from '../src/types/ipc'
 import type {
@@ -81,6 +82,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   saveSettings: (settings: unknown) =>
     ipcRenderer.invoke('settings:save', settings),
+  previewTheme: (theme: ThemePreference) =>
+    ipcRenderer.invoke('settings:preview-theme', theme),
   getModelMappingsConfig: () => ipcRenderer.invoke('config:get-model-mappings'),
   getAppConfig: () => ipcRenderer.invoke('config:get-document'),
   saveAppConfig: (input: unknown) =>
@@ -105,8 +108,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   fetchModels: () => ipcRenderer.invoke('server:fetch-models'),
   getClientIntegrations: (agent?: string) =>
     ipcRenderer.invoke('clients:get-state', agent),
-  getClientModels: (client: string) =>
-    ipcRenderer.invoke('clients:get-models', client),
+  getClientModels: (client: string, apiKeyId?: string) =>
+    ipcRenderer.invoke(
+      'clients:get-models',
+      client,
+      ...(apiKeyId === undefined ? [] : [apiKeyId]),
+    ),
   setupClient: (input: unknown) => ipcRenderer.invoke('clients:setup', input),
   restoreClient: (client: string, revision: string) =>
     ipcRenderer.invoke('clients:restore', client, revision),

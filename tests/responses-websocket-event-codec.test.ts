@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 
-import { readResponsesStreamEvent } from "~/lib/responses-stream-event"
+import { readResponsesStreamEvent } from "~/lib/http/responses-stream-event"
 import { createCodexResponsesWebSocketStreamChunk } from "~/services/codex/create-responses"
 import { createResponsesWebSocketStreamChunk } from "~/services/copilot/create-responses"
 import { getResponsesStreamTerminalDisposition } from "~/services/responses-websocket-helpers"
@@ -70,6 +70,26 @@ test("Copilot websocket errors retain top-level code and message", () => {
     type: "error",
   })
   expect(getResponsesStreamTerminalDisposition(chunk)).toBe("discard")
+})
+
+test("Copilot websocket image limit errors are reported as invalid_prompt", () => {
+  const message =
+    "Exceeded maximum number of images (50) allowed in the request."
+  const chunk = createResponsesWebSocketStreamChunk(
+    JSON.stringify({
+      type: "error",
+      error: { code: "invalid_request_body", message },
+    }),
+  )
+  expect(JSON.parse(chunk.data ?? "") as unknown).toEqual(
+    readResponsesStreamEvent(chunk),
+  )
+  expect(readResponsesStreamEvent(chunk)).toMatchObject({
+    code: "invalid_prompt",
+    error: { code: "invalid_prompt", message },
+    message,
+    type: "error",
+  })
 })
 
 test("terminal disposition uses decoded event metadata and retains raw fallback", () => {

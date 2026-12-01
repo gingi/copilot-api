@@ -1250,6 +1250,60 @@ describe('client setup and restore', () => {
       { id: 'codex/empty', name: 'codex/empty' },
     ])
   })
+  test('loads the catalog for a restricted gateway key through the admin endpoint', async () => {
+    const allowed = [
+      { id: 'codex/mini', name: 'Mini', reasoningEfforts: ['high'] },
+    ]
+    const fetchModels = mock((_url: unknown, _options?: RequestInit) =>
+      Promise.resolve(Response.json(allowed)),
+    )
+    const manager = fixture({
+      fetch: fetchModels as unknown as typeof fetch,
+      getAdminHeaders: () => Promise.resolve({ 'x-api-key': 'test-admin' }),
+    })
+    expect(await manager.getModels('codex', 'team')).toEqual(allowed)
+    const [url, options] = fetchModels.mock.calls[0]
+    expect(url).toBe(
+      `${gateway.baseUrl}/admin/clients/models?client=codex&apiKeyId=team&client_version=0.160.0`,
+    )
+    expect(recordHeaders(options).get('x-api-key')).toBe('test-admin')
+    expect(options?.redirect).toBe('error')
+    fetchModels.mockResolvedValueOnce(new Response(null, { status: 503 }))
+    await expect(manager.getModels('claude', 'team')).rejects.toThrow(
+      'modelsFailed',
+    )
+    fetchModels.mockResolvedValueOnce(Response.json({ models: allowed }))
+    await expect(manager.getModels('claude', 'team')).rejects.toThrow(
+      'modelsFailed',
+    )
+    await expect(fixture().getModels('claude', 'team')).rejects.toThrow(
+      'modelsFailed',
+    )
+  })
+  test('returns gateway-only state for AGY CLI without scanning client configs or allowing installs', async () => {
+    persist('.dsh/profiles/web.yaml', 'name: web\n')
+    const manager = fixture({
+      getGateway: () =>
+        Promise.resolve({
+          ...gateway,
+          apiKeyNames: [{ key: 'test-gateway-key', name: 'Work Key' }],
+        }),
+    })
+    const state = await manager.getState('agy')
+    expect(state).toEqual({
+      baseUrl: gateway.baseUrl,
+      apiKeys: gateway.apiKeys,
+      apiKeyNames: [{ key: 'test-gateway-key', name: 'Work Key' }],
+      clients: [],
+      harnessProfiles: [],
+    })
+    await expect(
+      manager.setup({ client: 'agy', revision: '0'.repeat(64) }),
+    ).rejects.toThrow('invalidInput')
+    await expect(manager.restore('agy', '0'.repeat(64))).rejects.toThrow()
+    expect(() => manager.openPath('agy')).toThrow()
+    await expect(manager.getModels('agy')).rejects.toThrow()
+  })
 })
 function recordHeaders(options?: RequestInit) {
   return new Headers(options?.headers)

@@ -1,5 +1,11 @@
-import type { GatewayApiKeyConfig } from '../../../src/lib/types/api-key'
-export type { GatewayApiKeyConfig } from '../../../src/lib/types/api-key'
+import type {
+  ApiKeyQuotaUsage,
+  GatewayApiKeyConfig,
+} from '../../../src/lib/types/api-key'
+export type {
+  ApiKeyQuotaUsage,
+  GatewayApiKeyConfig,
+} from '../../../src/lib/types/api-key'
 import type { LangPreference } from '../locales'
 import type {
   ClientAgent,
@@ -123,13 +129,6 @@ export interface ServerAuthInfo {
   enabled: boolean
   headerName?: string
   headerValue?: string
-}
-
-export interface ApiKeyQuotaUsage {
-  id: string
-  usedAmount: number
-  remainingAmount: number | null
-  resetsAt: number | null
 }
 
 export interface ServerKeysConfig {
@@ -395,6 +394,7 @@ declare global {
         callback: (status: AppUpdateStatus) => void,
       ) => () => void
       saveSettings: (settings: DesktopSettings) => Promise<void>
+      previewTheme?: (theme: ThemePreference) => Promise<boolean | undefined>
       getModelMappingsConfig: () => Promise<ModelMappingsConfig>
       getAppConfig: () => Promise<ConfigEditorReply<AppConfigDocument>>
       saveAppConfig: (
@@ -421,6 +421,7 @@ declare global {
       ) => Promise<ClientIntegrationReply<ClientIntegrationsState>>
       getClientModels: (
         client: 'claude' | 'codex',
+        apiKeyId?: string,
       ) => Promise<ClientIntegrationReply<ClientModelOption[]>>
       setupClient: (
         input: ClientSetupInput,

@@ -1,28 +1,98 @@
 import { Worker } from "node:worker_threads"
 
-import type { usageDatabaseOperations } from "./store"
+import type { ApiKeyQuotaBucket } from "../types/api-key"
+import type {
+  PersistedTokenUsageEvent,
+  RequestTiming,
+  TokenUsageDailySummary,
+  TokenUsageEventsPage,
+  TokenUsagePageInput,
+  TokenUsagePeriod,
+  TokenUsageSessionsPage,
+  TokenUsageSummary,
+  VideoUsageJob,
+} from "../types/token-usage"
 
-type Operation = keyof typeof usageDatabaseOperations
-type OperationArgs<Name extends Operation> = Parameters<
-  (typeof usageDatabaseOperations)[Name]
->
-type OperationResult<Name extends Operation> = Awaited<
-  ReturnType<(typeof usageDatabaseOperations)[Name]>
->
-
-export type UsageWorkerRequest = {
-  id: number
-  operation: Operation
-  args: Array<unknown>
+export interface UsageDatabaseOperations {
+  writeTokenUsageEvent: (event: PersistedTokenUsageEvent) => Promise<boolean>
+  writeTokenUsageTiming: (
+    timing: Pick<
+      RequestTiming,
+      "id" | "firstTokenMs" | "durationMs" | "outcome"
+    >,
+  ) => Promise<void>
+  getTokenUsageSummary: (
+    period: TokenUsagePeriod,
+    nowMs: number,
+    apiKeyId?: string | null,
+  ) => Promise<TokenUsageSummary>
+  getTokenUsageDailySummary: (
+    period: TokenUsagePeriod,
+    nowMs: number,
+    apiKeyId?: string | null,
+  ) => Promise<TokenUsageDailySummary>
+  getTokenUsageEventsPage: (
+    input: TokenUsagePageInput,
+    nowMs: number,
+  ) => Promise<TokenUsageEventsPage>
+  getTokenUsageSessionsPage: (
+    input: TokenUsagePageInput,
+    nowMs: number,
+  ) => Promise<TokenUsageSessionsPage>
+  pruneTokenUsageEvents: (cutoffMs: number) => Promise<number>
+  closeUsageDatabase: () => Promise<void>
+  flushApiKeyQuotas: () => Promise<void>
+  readQuotaBuckets: (
+    dayStartMs: number,
+    monthStartMs: number,
+  ) => Promise<Array<ApiKeyQuotaBucket>>
+  getVideoUsageJob: (
+    provider: string,
+    requestId: string,
+  ) => Promise<VideoUsageJob | undefined>
+  saveVideoUsageJob: (
+    job: Omit<VideoUsageJob, "settled" | "next_poll_at_ms">,
+  ) => Promise<void>
+  getDueVideoUsageJobs: (
+    provider: string,
+    now: number,
+    limit: number,
+  ) => Promise<Array<VideoUsageJob>>
+  deferVideoUsageJob: (
+    job: VideoUsageJob,
+    nextPollAt: number,
+  ) => Promise<boolean>
+  stopPollingVideoUsageJob: (job: VideoUsageJob) => Promise<void>
 }
 
-export type UsageWorkerResponse = { id: number } & (
-  | { ok: true; value: unknown }
-  | { ok: false; error: string }
-)
+export type UsageOperation = keyof UsageDatabaseOperations
+type OperationArgs = {
+  [Name in UsageOperation]: Parameters<UsageDatabaseOperations[Name]>
+}
+type OperationResult = {
+  [Name in UsageOperation]: Awaited<ReturnType<UsageDatabaseOperations[Name]>>
+}
+
+export type UsageDatabaseHandlers = {
+  [Name in UsageOperation]: (
+    ...args: OperationArgs[Name]
+  ) => Promise<OperationResult[Name]>
+}
+
+export type UsageWorkerRequest<Name extends UsageOperation = UsageOperation> = {
+  [Key in Name]: { id: number; operation: Key; args: OperationArgs[Key] }
+}[Name]
+
+export type UsageWorkerResponse<Name extends UsageOperation = UsageOperation> =
+  {
+    id: number
+  } & (
+    | { ok: true; value: OperationResult[Name] }
+    | { ok: false; error: string }
+  )
 
 interface PendingOperation {
-  resolve: (value: unknown) => void
+  resolve: (value: OperationResult[UsageOperation]) => void
   reject: (reason: Error) => void
 }
 
@@ -53,16 +123,16 @@ export class UsageWorker {
     this.worker.unref()
   }
 
-  execute<Name extends Operation>(
+  execute<Name extends UsageOperation>(
     operation: Name,
-    ...args: OperationArgs<Name>
-  ): Promise<OperationResult<Name>> {
+    ...args: OperationArgs[Name]
+  ): Promise<OperationResult[Name]> {
     if (this.failure) return Promise.reject(this.failure)
 
     return new Promise((resolve, reject) => {
       const id = this.nextId++
       this.pending.set(id, {
-        resolve: (value) => resolve(value as OperationResult<Name>),
+        resolve: (value) => resolve(value as OperationResult[Name]),
         reject,
       })
       this.worker.ref()
@@ -71,7 +141,7 @@ export class UsageWorker {
           id,
           operation,
           args,
-        } satisfies UsageWorkerRequest)
+        } satisfies UsageWorkerRequest<Name>)
       } catch (error) {
         this.pending.delete(id)
         reject(error instanceof Error ? error : new Error(String(error)))

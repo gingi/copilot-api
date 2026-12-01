@@ -7,13 +7,13 @@ import {
   resolveMappedModel,
 } from "~/lib/config"
 import { createHandlerLogger, debugJson, debugJsonTail } from "~/lib/logger"
-import { recordResponsesFirstToken } from "~/lib/first-token"
-import { findEndpointModel } from "~/lib/models"
-import { resolveConfiguredProviderModelAlias } from "~/lib/provider-resolver"
-import { requestContext } from "~/lib/request-context"
-import { setPluginRequestModel } from "~/lib/request-events"
-import { readResponsesStreamEvent } from "~/lib/responses-stream-event"
-import { writeSSEIfConnected } from "~/lib/sse"
+import { recordResponsesFirstToken } from "~/lib/http/first-token"
+import { findEndpointModel } from "~/lib/catalog/models"
+import { resolveConfiguredProviderModelAlias } from "~/lib/providers/provider-resolver"
+import { requestContext } from "~/lib/http/request-context"
+import { setPluginRequestModel } from "~/lib/http/request-events"
+import { readResponsesStreamEvent } from "~/lib/http/responses-stream-event"
+import { writeSSEIfConnected } from "~/lib/http/sse"
 import { isCodexUserAgent } from "~/routes/models/codex-models"
 import {
   handleProviderResponsesForProvider,
@@ -31,11 +31,14 @@ import {
   isResponsesStream,
 } from "~/lib/utils"
 import type {
+  CreateResponsesReturn,
   ResponsesPayload,
   ResponsesResult,
+  ResponsesStream,
   ResponsesTransport,
 } from "~/lib/types/responses"
 import { createResponses as createCopilotResponses } from "~/services/copilot/create-responses"
+import { createResponsesErrorServerSentEventChunk } from "~/services/responses-websocket-helpers"
 
 import { handleResponsesViaMessages } from "./messages-handler"
 import { createResponsesStreamTerminalTracker } from "./stream-failure"
@@ -48,15 +51,19 @@ import {
   applyDefaultReasoningSummary,
   applyResponsesApiContextManagement,
   compactInputByLatestCompaction,
+  countInputImages,
   filterReasoningForTransport,
   getResponsesTransportForModel,
   getResponsesRequestOptions,
+  hasTerminalCompactionTrigger,
   normalizeGuardianAgentMessages,
   normalizeInputImageDetails,
+  normalizeResponsesReasoningContext,
   normalizeResponsesReasoningEffort,
   replayMessagesCompactionForResponses,
   sanitizeOversizedInputImages,
   sanitizeUnsupportedInputFields,
+  RESPONSES_ENDPOINT,
 } from "./utils"
 import consola from "consola"
 
@@ -169,6 +176,12 @@ export const handleResponses = async (c: Context) => {
 
   filterReasoningForTransport(payload, false)
   applyDefaultReasoningSummary(payload)
+  const normalizedReasoningContext = normalizeResponsesReasoningContext(payload)
+  if (normalizedReasoningContext) {
+    logger.debug(
+      `Normalized reasoning context from ${normalizedReasoningContext.from} to ${normalizedReasoningContext.to} for model ${payload.model}`,
+    )
+  }
 
   const recordUsage = createCopilotTokenUsageRecorder({
     endpoint: "responses",
@@ -231,19 +244,41 @@ export const handleResponses = async (c: Context) => {
 
   debugJson(logger, "Translated Responses payload:", payload)
 
-  const { vision, initiator: inferredInitiator } =
-    getResponsesRequestOptions(payload)
-  const initiator = subagentMarker ? "agent" : inferredInitiator
-
-  const response = await responsesHandlerDependencies.createResponses(payload, {
-    vision,
-    initiator,
-    subagentMarker,
-    requestId,
-    sessionId: fallbackSessionId,
-    clientSignal: c.req.raw.signal,
-    transport: responsesTransport,
-  })
+  const imageLimitMessage = getInputImageLimitMessage(payload)
+  let response: CreateResponsesReturn
+  if (imageLimitMessage) {
+    logger.warn(
+      `Rejected Copilot Responses request locally (context_length_exceeded): ${imageLimitMessage}`,
+    )
+    if (!isStreamingRequested(payload)) {
+      return c.json(
+        {
+          error: {
+            code: "context_length_exceeded",
+            message: imageLimitMessage,
+            param: "input",
+            type: "invalid_request_error",
+          },
+        },
+        400,
+      )
+    }
+    response = streamContextLengthExceeded(imageLimitMessage)
+  } else {
+    const { vision, initiator } = getResponsesRequestOptions(payload)
+    response = await responsesHandlerDependencies.createResponses(payload, {
+      vision,
+      initiator: subagentMarker ? "agent" : initiator,
+      subagentMarker,
+      requestId,
+      sessionId: fallbackSessionId,
+      clientSignal: c.req.raw.signal,
+      transport: responsesTransport,
+      allowCompactionHttpFallback:
+        selectedModel?.supported_endpoints?.includes(RESPONSES_ENDPOINT)
+        && hasTerminalCompactionTrigger(payload),
+    })
+  }
 
   if (isStreamingRequested(payload) && isResponsesStream(response)) {
     logger.debug("Forwarding native Responses stream")
@@ -285,10 +320,13 @@ export const handleResponses = async (c: Context) => {
         recordUsage(usage)
 
         const failure = terminalTracker.finalize(idTracker.responseId)
-        if (failure && (await writeSSEIfConnected(stream, failure.sse))) {
-          logger.warn(
-            `Responses stream ended without a terminal event; sent response.failed (${failure.code}: ${failure.message})`,
-          )
+        if (failure) {
+          const sent = await writeSSEIfConnected(stream, failure.sse)
+          if (sent && !imageLimitMessage) {
+            logger.warn(
+              `Responses stream ended without a terminal event; sent response.failed (${failure.code}: ${failure.message})`,
+            )
+          }
         }
       }
     })
@@ -310,6 +348,35 @@ export const handleResponses = async (c: Context) => {
 
 const isStreamingRequested = (payload: ResponsesPayload): boolean =>
   Boolean(payload.stream)
+
+// Some Copilot models reject requests above 50 images, counting earlier turns.
+// Reporting a full context earlier makes clients such as Codex compact, and
+// compaction requests pass so the images they carry still fit.
+const INPUT_IMAGE_SOFT_LIMIT = 45
+
+const getInputImageLimitMessage = (
+  payload: ResponsesPayload,
+): string | undefined => {
+  const imageCount = countInputImages(payload)
+  if (
+    imageCount < INPUT_IMAGE_SOFT_LIMIT
+    || hasTerminalCompactionTrigger(payload)
+  ) {
+    return undefined
+  }
+
+  return `The Responses request has ${imageCount} images, close to the 50-image limit of some GitHub Copilot models. Compact the conversation or start a new one.`
+}
+
+const streamContextLengthExceeded = async function* (
+  message: string,
+): ResponsesStream {
+  await Promise.resolve()
+  yield createResponsesErrorServerSentEventChunk(
+    message,
+    "context_length_exceeded",
+  )
+}
 
 const shouldFallbackToMessages = (
   c: Context,

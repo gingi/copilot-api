@@ -10,13 +10,13 @@ import {
   normalizeProviderBaseUrl,
   type ResolvedProviderConfig,
 } from "~/lib/config"
-import { getGrokBuildVersion } from "~/lib/grok-build"
-import { XAI_API_BASE_URL } from "~/lib/oauth/xai"
+import { getGrokBuildVersion } from "~/lib/providers/grok-build"
+import { XAI_API_BASE_URL } from "~/lib/auth/oauth/xai"
 import {
   requestContext,
   setPluginRequestActualModel,
-} from "~/lib/request-context"
-import { createTimeoutDispatcher } from "~/lib/timeout-dispatcher"
+} from "~/lib/http/request-context"
+import { createTimeoutDispatcher } from "~/lib/http/timeout-dispatcher"
 import type { AnthropicMessagesPayload } from "~/lib/types/anthropic"
 import type { ChatCompletionsPayload } from "~/lib/types/chat-completions"
 import type { ResponsesPayload } from "~/lib/types/responses"
@@ -79,11 +79,16 @@ export function resolveProviderEndpointUrl(
       /\/v\d+(?:alpha|beta)?$/u.test(base) ? base : `${base}/v1beta`
     return `${apiBase}/${endpoint}`
   }
-  const apiBaseUrl =
-    providerConfig.modelsDevProviderId ?
-      providerConfig.baseUrl.replace(/\/(?:chat\/completions|responses)$/u, "")
-    : `${providerConfig.baseUrl}/v1`
-  return `${apiBaseUrl}/${endpoint}`
+  if (providerConfig.modelsDevProviderId) {
+    const base = providerConfig.baseUrl.replace(
+      /\/(?:chat\/completions|responses)$/u,
+      "",
+    )
+    return `${base}/${endpoint}`
+  }
+  const base = normalizeProviderBaseUrl(providerConfig.baseUrl)
+  const apiBase = base.endsWith("/v1") ? base : `${base}/v1`
+  return `${apiBase}/${endpoint}`
 }
 
 export function buildProviderUpstreamHeaders(
