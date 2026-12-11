@@ -1,8 +1,9 @@
 import consola from "consola"
+import { withoutMessagesSafeguards } from "~/lib/http/messages-safeguards"
 import { events } from "fetch-event-stream"
 
-import type { CompactType } from "~/lib/http/compact"
-import type { SubagentMarker } from "~/lib/http/subagent"
+import type { CompactType } from "@copilot-api/runtime/http/compact"
+import type { SubagentMarker } from "@copilot-api/runtime/http/subagent"
 import type {
   AnthropicMessagesPayload,
   AnthropicResponse,
@@ -15,15 +16,18 @@ import {
   prepareForCompact,
   prepareInteractionHeaders,
   prepareMessageProxyHeaders,
-} from "~/lib/providers/api-config"
-import { getUpstreamTransportConfig } from "~/lib/config"
-import { logCopilotRateLimits } from "~/lib/providers/copilot-rate-limit"
+} from "@copilot-api/runtime/providers/api-config"
+import { getUpstreamTransportConfig } from "@copilot-api/runtime/config"
+import { logCopilotRateLimits } from "@copilot-api/runtime/providers/copilot-rate-limit"
 import { HTTPError } from "~/lib/http/error"
 import {
   requestContext,
   setPluginRequestActualModel,
 } from "~/lib/http/request-context"
-import { state } from "~/lib/state"
+import {
+  observeCopilotHttpQuota,
+  resolveCopilotRequestRuntime,
+} from "~/services/copilot/runtime"
 import { fetchUpstreamWithLifecycle } from "~/services/upstream-http"
 
 export type MessagesStream = ReturnType<typeof events>
@@ -85,7 +89,8 @@ export const createMessages = async (
     compactType?: CompactType
   },
 ): Promise<CreateMessagesReturn> => {
-  if (!state.copilotToken) throw new Error("Copilot token not found")
+  const runtime = await resolveCopilotRequestRuntime()
+  if (!runtime.copilotToken) throw new Error("Copilot token not found")
 
   const enableVision = payload.messages.some((message) => {
     if (!Array.isArray(message.content)) return false
@@ -108,7 +113,7 @@ export const createMessages = async (
   }
 
   const headers: Record<string, string> = {
-    ...copilotHeaders(state, options.requestId, enableVision),
+    ...copilotHeaders(runtime, options.requestId, enableVision),
     "x-initiator": isInitiateRequest ? "user" : "agent",
   }
 
@@ -123,7 +128,7 @@ export const createMessages = async (
   if (requestContext.getStore()?.isClaudeCode && !isOpencodeOauthApp()) {
     headers["anthropic-version"] =
       options.anthropicVersionHeader ?? "2023-06-01"
-    prepareMessageProxyHeaders(headers, state)
+    prepareMessageProxyHeaders(headers, runtime)
   }
 
   // align with vscode copilot extension anthropic-beta
@@ -141,11 +146,11 @@ export const createMessages = async (
   const transportConfig = getUpstreamTransportConfig()
   setPluginRequestActualModel(payload.model)
   const response = await fetchUpstreamWithLifecycle(
-    `${copilotBaseUrl(state)}/v1/messages`,
+    `${copilotBaseUrl(runtime)}/v1/messages`,
     {
       method: "POST",
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify(withoutMessagesSafeguards(payload)),
     },
     {
       clientSignal: options.clientSignal,
@@ -157,6 +162,7 @@ export const createMessages = async (
   logCopilotRateLimits(response.headers)
 
   if (!response.ok) {
+    await observeCopilotHttpQuota(response, payload.model)
     consola.error("Failed to create messages", response)
     throw new HTTPError("Failed to create messages", response)
   }

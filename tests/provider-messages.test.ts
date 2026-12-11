@@ -9,14 +9,14 @@ import {
 } from "bun:test"
 import { Hono } from "hono"
 
-import type { ResolvedProviderConfig } from "~/lib/config"
+import type { ResolvedProviderConfig } from "@copilot-api/runtime/config"
 import type { AnthropicMessagesPayload } from "~/lib/types/anthropic"
 import type { ChatCompletionResponse } from "~/lib/types/chat-completions"
 import type { ResponsesPayload, ResponsesResult } from "~/lib/types/responses"
 import { UpstreamStreamInactivityTimeoutError } from "~/lib/http/error"
 import type { UsageTokens } from "~/lib/token-usage"
 
-const actualConfigModule = await import("~/lib/config")
+const actualConfigModule = await import("@copilot-api/runtime/config")
 const actualTokenUsageModule = await import("~/lib/token-usage")
 
 let providerConfig: ResolvedProviderConfig | null = null
@@ -28,18 +28,17 @@ const providerTokenUsageRecorder = (usage: UsageTokens): void => {
 }
 let restoreTokenUsageRecorder = () => {}
 
-await mock.module("~/lib/config", () => ({
+await mock.module("@copilot-api/runtime/config", () => ({
   ...actualConfigModule,
   getProviderConfig: () => providerConfig,
 }))
 
-const { providerMessageRoutes } = await import(
-  "~/routes/provider/messages/route"
-)
+const { providerMessageRoutes } =
+  await import("~/routes/provider/messages/route")
+const { messageRoutes } = await import("~/routes/messages/route")
 
-const { providerMessagesHandlerDependencies } = await import(
-  "~/routes/provider/messages/handler"
-)
+const { providerMessagesHandlerDependencies } =
+  await import("~/routes/provider/messages/handler")
 
 const originalFetch = globalThis.fetch
 const fetchMock = mock((_input: string | URL | Request, _init?: RequestInit) =>
@@ -212,6 +211,193 @@ afterEach(() => {
 })
 
 describe("provider Messages Anthropic forwarding", () => {
+  test("passes the safeguard pair to Anthropic's own endpoint", async () => {
+    const beta = "dangerous-tool-use-2026-09-03"
+    const safeguards = [
+      { type: "dangerous_tool_use" },
+      { type: "future_safeguard" },
+      { type: "dangerous_tool_use" },
+    ]
+    const safeguard_results = [
+      {
+        type: "dangerous_tool_use",
+        status: { type: "available", tool_uses: {} },
+      },
+    ]
+    providerConfig = {
+      ...createProviderConfig(),
+      baseUrl: "https://api.anthropic.com",
+    }
+    upstreamResponseFactory = () =>
+      Response.json({ ...createThinkingResponse(), safeguard_results })
+    const response = await createApp().request("/openrouter/v1/messages", {
+      method: "POST",
+      headers: { "content-type": "application/json", "anthropic-beta": beta },
+      body: JSON.stringify(createMessagesPayload({ safeguards })),
+    })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toHaveProperty(
+      "safeguard_results",
+      safeguard_results,
+    )
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [, init] = fetchMock.mock.calls[0]
+    expect(new Headers(init?.headers).get("anthropic-beta")).toBe(beta)
+    expect(init?.body).toContain(JSON.stringify(safeguards))
+  })
+
+  test.each([
+    { name: "unknown", safeguards: [{ type: "future_safeguard" }] },
+    {
+      name: "duplicate",
+      safeguards: [
+        { type: "dangerous_tool_use" },
+        { type: "dangerous_tool_use" },
+      ],
+    },
+  ])(
+    "omits $name safeguards when forwarding to non-native upstreams",
+    async ({ safeguards }) => {
+      const app = createApp()
+      app.route("/v1/messages", messageRoutes)
+      for (const [path, model] of [
+        ["/v1/messages", "openrouter/claude-sonnet-4"],
+        ["/openrouter/v1/messages", "claude-sonnet-4"],
+      ]) {
+        const response = await app.request(path, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "anthropic-beta": "dangerous-tool-use-2026-09-03",
+          },
+          body: JSON.stringify(createMessagesPayload({ model, safeguards })),
+        })
+        expect(response.status).toBe(200)
+      }
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      for (const [, init] of fetchMock.mock.calls) {
+        expect(init?.body).not.toContain("safeguards")
+        expect(new Headers(init?.headers).get("anthropic-beta")).toBeNull()
+      }
+    },
+  )
+
+  test.each(["/v1/messages", "/openrouter/v1/messages"])(
+    "uses a separate configured reviewer for %s",
+    async (path) => {
+      const beta = "dangerous-tool-use-2026-09-03"
+      const extraBeta = "interleaved-thinking-2025-05-14"
+      const tool = {
+        id: "toolu_read",
+        type: "tool_use",
+        name: "Read",
+        input: { file_path: "src/main.ts" },
+      }
+      const reviewText = JSON.stringify({
+        verdicts: [{ id: tool.id, outcome: "not_flagged" }],
+      })
+      const config = actualConfigModule.getConfig()
+      const model = spyOn(actualConfigModule, "getConfig").mockReturnValue({
+        ...config,
+        claudeSafeguardsModel: "review-provider/org/reviewer",
+        modelMappings: {
+          ...config.modelMappings,
+          "review-provider/org/reviewer": "openrouter/mapped-reviewer",
+        },
+      })
+      const resolver = spyOn(
+        providerMessagesHandlerDependencies,
+        "resolveProviderConfig",
+      ).mockImplementation((provider) =>
+        Promise.resolve(
+          provider === "review-provider" ?
+            {
+              ...createProviderConfig(provider),
+              baseUrl: "https://reviewer.example/api",
+            }
+          : providerConfig,
+        ),
+      )
+      fetchMock
+        .mockResolvedValueOnce(
+          Response.json({
+            ...createThinkingResponse(),
+            content: [tool],
+            stop_reason: "tool_use",
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            ...createThinkingResponse(),
+            model: "org/reviewer",
+            content: [{ type: "text", text: reviewText }],
+          }),
+        )
+      const app = createApp()
+      app.route("/v1/messages", messageRoutes)
+      try {
+        const response = await app.request(path, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "anthropic-beta": [beta, extraBeta].join(","),
+          },
+          body: JSON.stringify(
+            createMessagesPayload({
+              model:
+                path === "/v1/messages" ?
+                  "openrouter/claude-sonnet-4"
+                : "claude-sonnet-4",
+              safeguards: [
+                {
+                  type: "dangerous_tool_use",
+                  classifier_context: {
+                    v: 1,
+                    permission_mode: "auto",
+                    live_cwd: "/work",
+                    rules: { allow: [], ask: [], deny: [] },
+                    trusted_directories: {
+                      primary: { path: "/work", resolved: ["/work"] },
+                      additional: [],
+                      network: [],
+                      block_reads_outside_working_directories: false,
+                    },
+                  },
+                },
+              ],
+            }),
+          ),
+        })
+        expect(response.status).toBe(200)
+        expect(await response.json()).toHaveProperty("safeguard_results", [
+          {
+            type: "dangerous_tool_use",
+            status: {
+              type: "available",
+              tool_uses: {
+                [tool.id]: { type: "evaluated", outcome: "not_flagged" },
+              },
+            },
+          },
+        ])
+        expect(fetchMock).toHaveBeenCalledTimes(2)
+        const [mainUrl, main] = fetchMock.mock.calls[0]
+        const [reviewUrl, review] = fetchMock.mock.calls[1]
+        expect(mainUrl).toBe("https://openrouter.example/api/v1/messages")
+        expect(reviewUrl).toBe("https://reviewer.example/api/v1/messages")
+        expect(main?.body).not.toContain("safeguards")
+        expect(new Headers(main?.headers).get("anthropic-beta")).toBe(extraBeta)
+        expect(review?.body).toContain('"model":"org/reviewer"')
+        expect(review?.body).toContain('"output_config":{"effort":"low"}')
+        expect(new Headers(review?.headers).get("anthropic-beta")).toBeNull()
+      } finally {
+        resolver.mockRestore()
+        model.mockRestore()
+      }
+    },
+  )
+
   test.each(["anthropic", "openai-compatible", "openai-responses"] as const)(
     "forces low effort for Claude without tools through a %s provider",
     async (type) => {
@@ -902,4 +1088,94 @@ describe("provider Messages per-model type override auth", () => {
     expect(headers["x-api-key"]).toBe("provider-key")
     expect(headers.authorization).toBeUndefined()
   })
+
+  test.each([
+    {
+      userAgent: "claude-cli/2.1.258 (external, sdk-cli)",
+      expectedBlocks: ["text"],
+    },
+    {
+      userAgent: "claude-cli/2.1.258 (external, cli)",
+      expectedBlocks: ["text", "thinking"],
+    },
+    {
+      userAgent: "vscode_claude_code/2.1.258 (external, sdk-ts)",
+      expectedBlocks: ["text", "thinking"],
+    },
+  ])(
+    "openai-compatible stream emits $expectedBlocks for user-agent $userAgent",
+    async ({ userAgent, expectedBlocks }) => {
+      stubResolvedConfig({
+        apiKey: "provider-key",
+        authType: "authorization",
+        baseUrl: "https://compat.example/v1",
+        name: "compat",
+        type: "openai-compatible",
+      })
+      upstreamResponseFactory = () => {
+        const chunks = [
+          {
+            id: "cmpl-compat-gemini",
+            object: "chat.completion.chunk",
+            created: 0,
+            model: "gemini-4-argon",
+            choices: [
+              {
+                index: 0,
+                delta: { role: "assistant", content: "Pong!" },
+                finish_reason: null,
+                logprobs: null,
+              },
+            ],
+          },
+          {
+            id: "cmpl-compat-gemini",
+            object: "chat.completion.chunk",
+            created: 0,
+            model: "gemini-4-argon",
+            choices: [
+              {
+                index: 0,
+                delta: {
+                  content: null,
+                  reasoning_opaque: "gemini-signature",
+                },
+                finish_reason: "stop",
+                logprobs: null,
+              },
+            ],
+          },
+        ]
+        return new Response(
+          `${chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join("")}data: [DONE]\n\n`,
+          {
+            headers: { "content-type": "text/event-stream; charset=utf-8" },
+          },
+        )
+      }
+
+      const response = await createApp().request("/compat/v1/messages", {
+        body: JSON.stringify(
+          createMessagesPayload({ model: "gemini-4-argon", stream: true }),
+        ),
+        headers: {
+          "content-type": "application/json",
+          "user-agent": userAgent,
+        },
+        method: "POST",
+      })
+
+      expect(response.status).toBe(200)
+      const events = parseStreamData(await response.text())
+      const blockTypes = events
+        .filter((event) => event.type === "content_block_start")
+        .map(
+          (event) =>
+            (event as { content_block?: { type?: string } }).content_block
+              ?.type,
+        )
+      expect(blockTypes).toEqual([...expectedBlocks])
+      expect(events.at(-1)).toEqual({ type: "message_stop" })
+    },
+  )
 })

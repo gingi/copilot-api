@@ -1,11 +1,75 @@
+import type { ConfigEditorReply } from '@copilot-api/core/config-editor-errors'
+import type {
+  AdminAuthMode,
+  AdminDiagnosticsResponse,
+  AdminStatusResponse,
+  AppConfigDocument,
+  AppConfigSaveResult,
+  AppConfigUpdate,
+  AuthResult,
+  AuthStatus,
+  ClearLogsResponse,
+  CodexAccountSummary,
+  CodexLoginInput,
+  CopilotDeviceCodeInfo,
+  CopilotLoginInput,
+  CustomProviderAuthType,
+  DeviceCodeInfo,
+  GatewayHealthResponse,
+  GatewayHealthStatus,
+  ModelMappingsConfig,
+  ModelsDevProviderOption,
+  OAuthLoginProvider,
+  OAuthLoginSessionSnapshot,
+  ProviderAuthInput,
+  ProviderAuthTypeInput,
+  ProviderDiagnosticStatus,
+  ProviderHealthSummary,
+  QuickProviderName,
+  ResponsesWebSocketPoolDiagnostics,
+  ServerAuthInfo,
+  ServerKeysConfig,
+  ServerKeysConfigUpdate,
+  ServerLogRecord,
+  UpstreamCooldownEntry,
+  UpstreamCooldownReason,
+  UsageStoreHealthStatus,
+  XaiLoginInput,
+} from '@copilot-api/core/types/admin'
 import type {
   ApiKeyQuotaUsage,
   GatewayApiKeyConfig,
-} from '../../../src/lib/types/api-key'
-export type {
-  ApiKeyQuotaUsage,
-  GatewayApiKeyConfig,
-} from '../../../src/lib/types/api-key'
+} from '@copilot-api/core/types/api-key'
+import type {
+  ModelMappingTarget,
+  ProviderType,
+} from '@copilot-api/core/types/config'
+import type {
+  OAuthAccountSummary,
+  XaiAuthInfo,
+} from '@copilot-api/core/types/oauth'
+import type {
+  ModelsDevPricingTemplateModel,
+  ModelsDevPricingTemplateProvider,
+  ModelsDevPricingTemplatesResponse,
+  ProviderManagementConfig,
+  ProviderManagementUpdate,
+  ProviderModelOptions,
+  ProviderModelPricingEntry,
+  ProviderPricingInfo,
+  ProviderPricingSnapshot,
+  ProviderPricingSource,
+} from '@copilot-api/core/types/provider-management'
+import type {
+  SubscriptionProvider,
+  SubscriptionUsage,
+} from '@copilot-api/core/types/subscription-usage'
+import type {
+  TokenUsageCost,
+  TokenUsageEventCost,
+  TokenUsagePeriod,
+  TokenUsageUpstreamCredential,
+} from '@copilot-api/core/types/token-usage'
 import type { LangPreference } from '../locales'
 import type {
   ClientAgent,
@@ -16,13 +80,6 @@ import type {
   ClientSetupInput,
   ClientSetupResult,
 } from '../../shared/client-integrations'
-
-export type ClientIntegrationReply<T> = { data: T } | { error: string }
-import type {
-  SubscriptionProvider,
-  SubscriptionUsage,
-} from '../../../src/lib/types/subscription-usage'
-export type { SubscriptionProvider, SubscriptionUsage }
 import type {
   CreatedImage,
   ImageCreationInput,
@@ -30,86 +87,67 @@ import type {
   VideoCreationInput,
   VideoCreationResult,
 } from './media'
-import type { ConfigEditorReply } from '../lib/config-editor-errors'
-import type {
-  XaiAuthInfo,
-  OAuthAccountSummary,
-} from '../../../src/lib/types/oauth'
-export type { XaiAuthInfo }
-import type {
-  ProviderManagementConfig,
-  ProviderManagementUpdate,
-  ProviderModelOptions,
-} from '../../../src/lib/types/provider-management'
 
 export type {
+  AdminDiagnosticsResponse,
+  AdminStatusResponse,
+  ApiKeyQuotaUsage,
+  AppConfigDocument,
+  AppConfigSaveResult,
+  AppConfigUpdate,
+  AuthResult,
+  AuthStatus,
+  ClearLogsResponse,
+  CodexAccountSummary,
+  CodexLoginInput,
+  CopilotDeviceCodeInfo,
+  CopilotLoginInput,
+  DeviceCodeInfo,
+  GatewayApiKeyConfig,
+  GatewayHealthResponse,
+  GatewayHealthStatus,
+  ModelMappingsConfig,
+  ModelsDevPricingTemplateModel,
+  ModelsDevPricingTemplateProvider,
+  ModelsDevPricingTemplatesResponse,
+  ModelsDevProviderOption,
+  OAuthLoginProvider,
+  OAuthLoginSessionSnapshot,
+  ProviderAuthInput,
+  ProviderAuthTypeInput,
+  ProviderDiagnosticStatus,
+  ProviderHealthSummary,
   ProviderManagementConfig,
   ProviderManagementUpdate,
   ProviderModelOptions,
+  ProviderModelPricingEntry,
+  ProviderPricingInfo,
+  ProviderPricingSnapshot,
+  ProviderPricingSource,
+  ProviderType,
+  QuickProviderName,
+  ResponsesWebSocketPoolDiagnostics,
+  ServerAuthInfo,
+  ServerKeysConfig,
+  ServerKeysConfigUpdate,
+  ServerLogRecord,
+  SubscriptionProvider,
+  SubscriptionUsage,
+  TokenUsageCost,
+  TokenUsageEventCost,
+  TokenUsagePeriod,
+  TokenUsageUpstreamCredential,
+  UpstreamCooldownEntry,
+  UpstreamCooldownReason,
+  UsageStoreHealthStatus,
+  XaiAuthInfo,
+  XaiLoginInput,
 }
 
-export interface DeviceCodeInfo {
-  user_code: string
-  verification_uri: string
-  device_code: string
-  interval: number
-  expires_in: number
-}
-
-export type DesktopAuthMode = 'copilot' | 'provider' | 'none'
-
-export interface AuthResult {
-  success: boolean
-  mode?: DesktopAuthMode
-  providers?: string[]
-  error?: string
-  cancelled?: boolean
-}
-
-export interface AuthStatus extends AuthResult {
-  mode: DesktopAuthMode
-}
-
-export type CodexAccountSummary = OAuthAccountSummary
-
-export interface CodexLoginInput {
-  alias?: string
-  callbackUrlOrCode?: string
-}
-
-export interface XaiLoginInput {
-  alias?: string
-}
-
-export type ProviderType =
-  'anthropic' | 'openai-compatible' | 'openai-responses' | 'google'
-export type ProviderAuthType = 'authorization' | 'x-api-key' | 'x-goog-api-key'
-export type ProviderAuthTypeInput = ProviderAuthType | '__default__'
-export interface ModelsDevProviderOption {
-  id: string
-  name: string
-  api: string
-  type: ProviderType
-}
-export type QuickProviderName =
-  'opencode-go' | 'kimi' | 'deepseek' | 'dashscope' | 'openrouter'
-
-export type ProviderAuthInput =
-  | {
-      apiKey: string
-      baseUrl?: string
-      provider: QuickProviderName
-      type?: ProviderType
-    }
-  | {
-      apiKey: string
-      authType?: ProviderAuthTypeInput
-      baseUrl: string
-      name: string
-      provider: 'custom'
-      type: ProviderType
-      modelsDevProviderId?: string
-    }
+export type ClientIntegrationReply<T> = { data: T } | { error: string }
+export type DesktopAuthMode = AdminAuthMode
+export type ProviderAuthType = CustomProviderAuthType
+export type ModelMappingValue = ModelMappingTarget
 
 export interface ServerStatus {
   running: boolean
@@ -118,71 +156,6 @@ export interface ServerStatus {
   port?: number
   host?: string
   error?: string
-}
-
-export interface ServerLogRecord {
-  sequence: number
-  text: string
-}
-
-export interface ServerAuthInfo {
-  enabled: boolean
-  headerName?: string
-  headerValue?: string
-}
-
-export interface ServerKeysConfig {
-  apiKeys: string[]
-  adminApiKey: string
-  isolateApiKeyUsage?: boolean
-}
-
-export interface ServerKeysConfigUpdate {
-  apiKeys?: string[]
-  isolateApiKeyUsage?: boolean
-  // undefined = leave the field untouched, '' or null = remove the admin key
-  adminApiKey?: string | null
-}
-
-export interface ModelMappingsConfig {
-  configPath: string
-  modelMappings: Record<string, string>
-}
-
-export interface AppConfigDocument {
-  configPath: string
-  content: string
-  revision: string
-  defaultContent: string
-}
-
-export interface AppConfigUpdate {
-  content: string
-  revision: string
-}
-
-export interface AppConfigSaveResult extends AppConfigDocument {
-  saved: true
-  applied: boolean
-  refreshError?: string
-}
-
-export type TokenUsagePeriod =
-  | 'today'
-  | 'this_week'
-  | 'last_7_days'
-  | 'this_month'
-  | 'last_30_days'
-  | 'lifetime'
-
-export interface TokenUsageCost {
-  amount: number
-  currency: string
-  total_cost_nanos: number
-}
-
-export interface TokenUsageEventCost extends TokenUsageCost {
-  source: string
 }
 
 export interface TokenUsageTotals {
@@ -215,6 +188,7 @@ export interface TokenUsageSummary {
   }
   totals: TokenUsageTotals
   byModel: TokenUsageModelSummary[]
+  upstreamCredentials?: TokenUsageUpstreamCredential[]
 }
 
 export interface TokenUsageDailyBucket {
@@ -251,6 +225,7 @@ export interface TokenUsageEventRecord {
   user_agent: string
   session_id: string
   user_id: string
+  upstream_credential?: string | null
   source: 'copilot' | 'provider'
   endpoint: string
   provider_name: string | null
@@ -362,11 +337,21 @@ declare global {
       checkSavedToken: () => Promise<AuthResult>
       configureProvider: (input: ProviderAuthInput) => Promise<AuthResult>
       getModelsDevProviders: () => Promise<Array<ModelsDevProviderOption>>
+      getCopilotAccounts: () => Promise<Array<OAuthAccountSummary>>
+      switchCopilotAccount: (accountId: string) => Promise<AuthResult>
+      removeCopilotAccount: (accountId: string) => Promise<AuthResult>
+      startCopilotLogin: (input?: CopilotLoginInput) => Promise<AuthResult>
+      cancelCopilotLogin: () => Promise<boolean>
+      onCopilotAuth: (
+        callback: (info: CopilotDeviceCodeInfo) => void,
+      ) => () => void
+      onCopilotLoginSaving: (callback: () => void) => () => void
       getCodexAccounts: () => Promise<Array<CodexAccountSummary>>
       switchCodexAccount: (accountId: string) => Promise<AuthResult>
       removeCodexAccount: (accountId: string) => Promise<AuthResult>
       startCodexLogin: (input?: CodexLoginInput) => Promise<AuthResult>
       cancelCodexLogin: () => Promise<boolean>
+      submitCodexCallback?: (callbackUrlOrCode: string) => Promise<void>
       onCodexAuthUrl: (callback: (url: string) => void) => () => void
       onCodexLoginSaving: (callback: () => void) => () => void
       getXaiAccounts: () => Promise<Array<CodexAccountSummary>>
@@ -407,8 +392,12 @@ declare global {
       saveProviderManagementConfig: (
         input: ProviderManagementUpdate,
       ) => Promise<ProviderManagementConfig>
+      deleteProviderManagementConfig: (
+        name: string,
+        revision?: string,
+      ) => Promise<ProviderManagementConfig>
       saveModelMappings: (
-        modelMappings: Record<string, string>,
+        modelMappings: Record<string, ModelMappingValue>,
       ) => Promise<void>
       openUrl: (url: string) => Promise<void>
       fetchUsage: () => Promise<unknown>
@@ -416,6 +405,7 @@ declare global {
         provider: SubscriptionProvider,
       ) => Promise<SubscriptionUsage | null>
       fetchModels: () => Promise<unknown>
+      fetchDiagnostics?: () => Promise<AdminDiagnosticsResponse | null>
       getClientIntegrations: (
         agent?: ClientAgent,
       ) => Promise<ClientIntegrationReply<ClientIntegrationsState>>
@@ -445,25 +435,35 @@ declare global {
       cancelMediaRequest: (id: string) => Promise<void>
       saveMedia: (input: SaveMediaInput) => Promise<boolean>
       getProviderModelOptions: () => Promise<ProviderModelOptions>
+      getProviderPricing: (
+        provider?: string,
+      ) => Promise<ProviderPricingSnapshot>
+      getModelsDevPricingTemplates: (
+        providerId?: string,
+      ) => Promise<ModelsDevPricingTemplatesResponse>
       fetchTokenUsage: (
         period: TokenUsagePeriod,
         apiKeyId?: string,
+        upstreamCredential?: TokenUsageUpstreamCredential,
       ) => Promise<unknown>
       fetchTokenUsageDaily: (
         period: TokenUsagePeriod,
         apiKeyId?: string,
+        upstreamCredential?: TokenUsageUpstreamCredential,
       ) => Promise<unknown>
       fetchTokenUsageEvents: (
         period: TokenUsagePeriod,
         page: number,
         pageSize: number,
         apiKeyId?: string,
+        upstreamCredential?: TokenUsageUpstreamCredential,
       ) => Promise<unknown>
       fetchTokenUsageSessions: (
         period: TokenUsagePeriod,
         page: number,
         pageSize: number,
         apiKeyId?: string,
+        upstreamCredential?: TokenUsageUpstreamCredential,
       ) => Promise<unknown>
       getServerAuthInfo: () => Promise<ServerAuthInfo>
       getManagedApiKeys: () => Promise<GatewayApiKeyConfig[]>

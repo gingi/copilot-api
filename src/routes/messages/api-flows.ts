@@ -3,18 +3,22 @@ import type { Context } from "hono"
 
 import { streamSSE } from "hono/streaming"
 
-import type { CompactType } from "~/lib/http/compact"
-import type { SubagentMarker } from "~/lib/http/subagent"
-import type { Model } from "~/lib/types/models"
+import type { CompactType } from "@copilot-api/runtime/http/compact"
+import type { SubagentMarker } from "@copilot-api/runtime/http/subagent"
+import type { Model } from "@copilot-api/core/types/models"
 
-import { getRawProviderConfig } from "~/lib/config"
+import { getRawProviderConfig } from "@copilot-api/runtime/config"
 import { HTTPError } from "~/lib/http/error"
+import {
+  streamGeneratedMessages,
+  withoutMessagesSafeguards,
+} from "~/lib/http/messages-safeguards"
 import {
   recordAnthropicFirstToken,
   recordChatCompletionFirstToken,
   recordResponsesFirstToken,
 } from "~/lib/http/first-token"
-import { GITHUB_COPILOT_PROVIDER } from "~/lib/providers/github-copilot-provider"
+import { GITHUB_COPILOT_PROVIDER } from "@copilot-api/runtime/providers/github-copilot-provider"
 import { debugJson, debugJsonTail, debugLazy } from "~/lib/logger"
 import { writeSSEIfConnected } from "~/lib/http/sse"
 import { resolveResponsesToolSearchName } from "~/lib/cli/tool-search"
@@ -28,7 +32,7 @@ import {
   type TokenUsageEndpoint,
   type UsageTokens,
 } from "~/lib/token-usage"
-import { isAsyncIterable } from "~/lib/utils"
+import { isAsyncIterable, isResponsesStream } from "~/lib/utils"
 import {
   buildErrorEvent,
   createResponsesStreamState,
@@ -54,9 +58,11 @@ import type {
   ResponsesResult,
   ResponseStreamEvent,
 } from "~/lib/types/responses"
+import { isCodexUserAgent } from "~/routes/models/codex-models"
 import { createChatCompletions as createCopilotChatCompletions } from "~/services/copilot/create-chat-completions"
 import { createMessages as createCopilotMessages } from "~/services/copilot/create-messages"
 import { createResponses as createCopilotResponses } from "~/services/copilot/create-responses"
+import { peekResponsesStreamForFailover } from "~/services/upstream-failover"
 
 import {
   type AnthropicMessagesPayload,
@@ -109,6 +115,7 @@ interface MessagesFlowOptions extends FlowBaseOptions {
 
 interface ChatCompletionsFlowOptions extends FlowBaseOptions {
   selectedModel?: Model
+  omitTrailingThinkingSignature?: boolean
 }
 
 const assertStructuredOutputSupport = (
@@ -166,6 +173,7 @@ export const handleWithChatCompletions = async (
     sessionId,
     compactType,
     forwardStructuredOutput,
+    omitTrailingThinkingSignature,
   } = options
   assertStructuredOutputSupport(
     anthropicPayload,
@@ -198,6 +206,9 @@ export const handleWithChatCompletions = async (
       requestId,
       sessionId,
       compactType,
+      applyResponsesBodyLimit:
+        options.usageEndpoint === "responses"
+        && isCodexUserAgent(c.req.header("user-agent")),
     },
   )
 
@@ -215,7 +226,12 @@ export const handleWithChatCompletions = async (
   }
 
   logger.debug("Streaming response from Copilot")
-  return streamSSE(c, async (stream) => {
+  if (omitTrailingThinkingSignature) {
+    logger.debug(
+      "Omitting trailing finish-chunk thinking signature for Claude print-mode stream",
+    )
+  }
+  return streamGeneratedMessages(c, async (stream) => {
     let usage: UsageTokens = {}
     const streamState: AnthropicStreamState = {
       messageStartSent: false,
@@ -247,7 +263,9 @@ export const handleWithChatCompletions = async (
             ),
           }
         }
-        const events = translateChunkToAnthropicEvents(chunk, streamState)
+        const events = translateChunkToAnthropicEvents(chunk, streamState, {
+          omitTrailingThinkingSignature,
+        })
 
         for (const event of events) {
           const eventData = JSON.stringify(event)
@@ -339,9 +357,23 @@ export const handleWithResponsesApi = async (
     },
   )
 
-  if (responsesPayload.stream && isAsyncIterable(response)) {
+  if (responsesPayload.stream && isResponsesStream(response)) {
     logger.debug("Streaming response from Copilot (Responses API)")
-    return streamSSE(c, async (stream) => {
+    const prepared =
+      transport === "websocket" ?
+        await peekResponsesStreamForFailover(response)
+      : { stream: response }
+    if ("error" in prepared) {
+      const { message, statusCode, headers } = prepared.error
+      throw new HTTPError(
+        message,
+        Response.json(buildErrorEvent(message), {
+          status: statusCode,
+          headers,
+        }),
+      )
+    }
+    return streamGeneratedMessages(c, async (stream) => {
       const streamState = createResponsesStreamState({
         toolSearchName: resolveResponsesToolSearchName({
           model: anthropicPayload.model,
@@ -351,7 +383,7 @@ export const handleWithResponsesApi = async (
       let usage: UsageTokens = {}
 
       try {
-        for await (const chunk of response) {
+        for await (const chunk of prepared.stream) {
           const eventName = chunk.event
           if (eventName === "ping") {
             await writeSSEIfConnected(stream, {
@@ -473,7 +505,11 @@ export const handleWithMessagesApi = async (
     model: anthropicPayload.model,
   })
 
-  debugJson(logger, "Translated Messages payload:", anthropicPayload)
+  debugJson(
+    logger,
+    "Translated Messages payload:",
+    withoutMessagesSafeguards(anthropicPayload),
+  )
 
   const response = await messagesApiFlowDependencies.createMessages(
     anthropicPayload,

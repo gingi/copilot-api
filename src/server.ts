@@ -4,7 +4,12 @@ import {
   GATEWAY_INSTANCE_HEADER,
 } from "./lib/logs/server-log-buffer"
 import { apiKeyAdminRoutes } from "./routes/admin/api-keys/route"
+import { authAdminRoutes } from "./routes/admin/auth/route"
 import { clientsAdminRoutes } from "./routes/admin/clients/route"
+import {
+  createAdminDiagnosticsRoutes,
+  createHealthRoute,
+} from "./routes/admin/diagnostics/route"
 import { logsAdminRoutes } from "./routes/admin/logs/route"
 import { providersAdminRoutes } from "./routes/admin/providers/route"
 import { createAdminStatusRoutes } from "./routes/admin/status/route"
@@ -38,6 +43,10 @@ import { responsesRoutes } from "./routes/responses/route"
 import { tokenUsageRoute } from "./routes/token-usage/route"
 import { usageRoute } from "./routes/usage/route"
 import { videoRoutes } from "./routes/videos/route"
+import {
+  UPSTREAM_MODEL_HEADER,
+  UPSTREAM_PROVIDER_HEADER,
+} from "./services/upstream-failover"
 export interface CreateServerOptions {
   networkExposed?: boolean
   getApiKeys?: () => Array<string>
@@ -88,12 +97,14 @@ export function createServer(options: CreateServerOptions = {}): Hono {
   const server = new Hono()
   const networkExposed = options.networkExposed ?? false
 
+  const serverStartedAtMs = Date.now()
+
   server.use(traceIdMiddleware)
   server.use(
     logger((message, ...rest) => {
       console.log(message, ...rest)
       const line = [message, ...rest].join(" ")
-      if (!/\s\/admin\/logs(?:[?\s]|$)/.test(line)) {
+      if (!/\s(?:\/admin\/logs|\/health)(?:[?\s]|$)/.test(line)) {
         appendGatewayLog(line)
       }
     }),
@@ -101,14 +112,32 @@ export function createServer(options: CreateServerOptions = {}): Hono {
   server.use(
     cors({
       ...(networkExposed ? { origin: resolveSameOriginCorsOrigin } : {}),
-      exposeHeaders: ["X-API-Key-Usage-Isolated", GATEWAY_INSTANCE_HEADER],
+      exposeHeaders: [
+        "X-API-Key-Usage-Isolated",
+        GATEWAY_INSTANCE_HEADER,
+        UPSTREAM_PROVIDER_HEADER,
+        UPSTREAM_MODEL_HEADER,
+        "Retry-After",
+        "X-RateLimit-Source",
+        "X-RateLimit-Limit-Requests",
+        "X-RateLimit-Remaining-Requests",
+        "X-RateLimit-Reset-Requests",
+        "X-RateLimit-Limit-Tokens",
+        "X-RateLimit-Remaining-Tokens",
+        "X-RateLimit-Reset-Tokens",
+      ],
     }),
   )
   server.use(
     "*",
     createAuthMiddleware({
       getApiKeys: options.getApiKeys,
-      allowUnauthenticatedPaths: ["/", "/usage-viewer", "/usage-viewer/"],
+      allowUnauthenticatedPaths: [
+        "/",
+        "/health",
+        "/usage-viewer",
+        "/usage-viewer/",
+      ],
       shouldSkipPath: (path) =>
         path.startsWith("/admin/")
         || path === "/console"
@@ -137,6 +166,7 @@ export function createServer(options: CreateServerOptions = {}): Hono {
   )
 
   server.get("/", (c) => c.text("Server running"))
+  server.route("/health", createHealthRoute({ startedAtMs: serverStartedAtMs }))
   server.get("/usage-viewer", async (c) => c.html(await readUsageViewerHtml()))
   server.get("/usage-viewer/", (c) => c.redirect("/usage-viewer", 301))
   server.route(
@@ -145,9 +175,14 @@ export function createServer(options: CreateServerOptions = {}): Hono {
   )
 
   server.route("/chat/completions", completionRoutes)
+  server.route("/admin/auth", authAdminRoutes)
   server.route("/admin/config", configRoutes)
   server.route("/admin/providers", providersAdminRoutes)
   server.route("/admin/logs", logsAdminRoutes)
+  server.route(
+    "/admin/diagnostics",
+    createAdminDiagnosticsRoutes({ startedAtMs: serverStartedAtMs }),
+  )
   server.route(
     "/admin/status",
     createAdminStatusRoutes({

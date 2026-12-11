@@ -4,18 +4,29 @@ import {
   normalizeApiKeyRecord,
   normalizeApiKeyRecords,
   normalizeApiKeys,
-} from '../../src/lib/config/api-key-config'
+} from '@copilot-api/runtime/config/api-key-config'
 
 import {
   readEditableConfigFromDisk,
   writeConfigToDisk,
   type AppConfig,
-} from '../../src/lib/config'
+} from '@copilot-api/runtime/config'
 import type {
   ApiKeyQuotaUsage,
   ServerKeysConfig,
   ServerKeysConfigUpdate,
 } from '../src/types/ipc'
+
+const apiKeyRateLimitUsageSchema = z.looseObject({
+  requestsInWindow: z.number(),
+  tokensInWindow: z.number(),
+  activeRequests: z.number(),
+  remainingRequests: z.number().nullable(),
+  remainingTokens: z.number().nullable(),
+  remainingConcurrency: z.number().nullable(),
+  requestsResetAt: z.number().nullable(),
+  tokensResetAt: z.number().nullable(),
+})
 
 const apiKeyQuotaUsageSchema = z.array(
   z.looseObject({
@@ -23,6 +34,7 @@ const apiKeyQuotaUsageSchema = z.array(
     usedAmount: z.number(),
     remainingAmount: z.number().nullable(),
     resetsAt: z.number().nullable(),
+    rateLimit: apiKeyRateLimitUsageSchema.optional(),
   }),
 )
 

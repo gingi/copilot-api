@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { resolveUsdRate, toUsdCostNanos } from "~/lib/token-usage/currency"
+import { resolveUsdRate, toUsdCostNanos } from "@copilot-api/core/currency"
 import {
   getTokenUsagePricingCurrency,
   resolveTokenUsageCost,
@@ -197,9 +197,8 @@ test("settles text, search, image, Copilot and deduplicated video costs into one
     await import("~/lib/token-usage")
   const { getApiKeyQuotaUsage } = await import("~/lib/token-usage/store")
   const { requestContext } = await import("~/lib/http/request-context")
-  const { recordNativeAlphaSearchUsage } = await import(
-    "~/lib/token-usage/alpha-search"
-  )
+  const { recordNativeAlphaSearchUsage } =
+    await import("~/lib/token-usage/alpha-search")
   const { observeImagesResponse } = await import("~/lib/token-usage/images")
   const { recordVideoResultUsage } = await import("~/lib/token-usage/videos")
   const fs = await import("node:fs")
@@ -299,7 +298,7 @@ test("settles text, search, image, Copilot and deduplicated video costs into one
       usedAmount: 3.29,
       remainingAmount: 0.71,
     })
-    const summary = await getTokenUsageSummary("lifetime", key.id)
+    const summary = await getTokenUsageSummary("lifetime", { apiKeyId: key.id })
     expect(summary.totals.costs).toEqual([
       { amount: 13.4, currency: "CNY", total_cost_nanos: 13_400_000_000 },
       { amount: 1.29, currency: "USD", total_cost_nanos: 1_290_000_000 },
@@ -315,9 +314,8 @@ test("settles text, search, image, Copilot and deduplicated video costs into one
 })
 
 test("rejects an unpriced dispatch before any upstream call", async () => {
-  const { requestContext, setPluginRequestActualModel } = await import(
-    "~/lib/http/request-context"
-  )
+  const { requestContext, setPluginRequestActualModel } =
+    await import("~/lib/http/request-context")
   const context = {
     apiKey: {
       id: "limited",

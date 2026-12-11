@@ -1,10 +1,10 @@
 import type { Cost, CostTier, Limit, ModelCost } from "@opencode-ai/models"
 import type { Context } from "hono"
 
-import { builtinProviderModelRegistry } from "~/lib/catalog/builtin-provider-models"
-import { getRawProviderConfig } from "~/lib/config"
-import { getOpencodeModelContextWindow } from "~/lib/config/config-store"
-import { GITHUB_COPILOT_PROVIDER } from "~/lib/providers/github-copilot-provider"
+import { builtinProviderModelRegistry } from "@copilot-api/runtime/catalog/builtin-provider-models"
+import { getRawProviderConfig } from "@copilot-api/runtime/config"
+import { getOpencodeModelContextWindow } from "@copilot-api/runtime/config/config-store"
+import { GITHUB_COPILOT_PROVIDER } from "@copilot-api/runtime/providers/github-copilot-provider"
 import { stripInternalRequestHeaders } from "~/lib/http/internal-headers"
 import { resolveModelPdfSupport } from "~/lib/catalog/model-pdf-support"
 import { findEndpointModel } from "~/lib/catalog/models"
@@ -16,13 +16,14 @@ import {
 import {
   createModelListResponse,
   getAgentModels,
+  getModelSourceId,
   getRecordField,
   getStringField,
   getStringList,
   type ClientModel,
 } from "~/routes/models/model-discovery"
 import { getModelMetadata } from "~/routes/models/model-metadata"
-import { resolveUsdRate } from "~/lib/token-usage/currency"
+import { resolveUsdRate } from "@copilot-api/core/currency"
 
 const RESPONSES_PACKAGE = "@opencode/ai/providers/openai/responses"
 const IMAGES_PACKAGE = "@opencode/ai/providers/openai/images"
@@ -137,13 +138,14 @@ function toOpencodeModel(
   model: ClientModel,
   contextWindow: number,
 ): OpencodeModel {
-  const separator = model.id.indexOf("/")
+  const sourceId = getModelSourceId(model) ?? model.id
+  const separator = sourceId.indexOf("/")
   const provider =
-    separator < 0 ? GITHUB_COPILOT_PROVIDER : model.id.slice(0, separator)
+    separator < 0 ? GITHUB_COPILOT_PROVIDER : sourceId.slice(0, separator)
   const rawId =
     separator < 0 ?
-      (findEndpointModel(model.id)?.id ?? model.id)
-    : model.id.slice(separator + 1)
+      (findEndpointModel(sourceId)?.id ?? sourceId)
+    : sourceId.slice(separator + 1)
   const config = getRawProviderConfig(provider)
   const metadata = getModelMetadata(provider, rawId, model, config)
   const { modelConfig, defaults, catalog, capabilities, supports, limits } =

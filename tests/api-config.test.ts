@@ -1,23 +1,28 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 
-import type { State } from "~/lib/state"
+import type { State } from "@copilot-api/runtime/state"
 
 import {
+  copilotBaseUrl,
   copilotHeaders,
   githubHeaders,
   githubUserHeaders,
   prepareForCompact,
   prepareMessageProxyHeaders,
-} from "~/lib/providers/api-config"
-import { COMPACT_AUTO_CONTINUE, COMPACT_REQUEST } from "~/lib/http/compact"
-import { isAlphaSearchCodexPriorityEnabled } from "~/lib/config"
+} from "@copilot-api/runtime/providers/api-config"
+import {
+  COMPACT_AUTO_CONTINUE,
+  COMPACT_REQUEST,
+} from "@copilot-api/runtime/http/compact"
+import { isAlphaSearchCodexPriorityEnabled } from "@copilot-api/runtime/config"
 import { requestContext } from "~/lib/http/request-context"
-import { state } from "~/lib/state"
+import { state } from "@copilot-api/runtime/state"
 import { getVSCodeVersion } from "~/services/get-vscode-version"
 
 const originalOauthApp = process.env.COPILOT_API_OAUTH_APP
 const originalEnterpriseUrl = process.env.COPILOT_API_ENTERPRISE_URL
-const proxyState: State = {
+const originalUpstreamBaseUrl = process.env.GITHUB_COPILOT_PROVIDER_BASE_URL
+const proxyState = {
   accountType: "individual",
   copilotApiUrl: "https://api.individual.githubcopilot.com",
   githubToken: "test-github-token",
@@ -28,14 +33,20 @@ const proxyState: State = {
   macMachineId: "machine-1",
   showToken: false,
   verbose: false,
-}
+} satisfies State
 
 beforeEach(() => {
   delete process.env.COPILOT_API_OAUTH_APP
   delete process.env.COPILOT_API_ENTERPRISE_URL
+  delete process.env.GITHUB_COPILOT_PROVIDER_BASE_URL
 })
 
 afterEach(() => {
+  if (originalUpstreamBaseUrl === undefined) {
+    delete process.env.GITHUB_COPILOT_PROVIDER_BASE_URL
+  } else {
+    process.env.GITHUB_COPILOT_PROVIDER_BASE_URL = originalUpstreamBaseUrl
+  }
   if (originalEnterpriseUrl === undefined) {
     delete process.env.COPILOT_API_ENTERPRISE_URL
   } else {
@@ -47,6 +58,23 @@ afterEach(() => {
   }
 
   process.env.COPILOT_API_OAUTH_APP = originalOauthApp
+})
+
+test("prefers the upstream override over discovered and configured Copilot URLs", () => {
+  const baseUrl = "https://copilot.example.test/mirror"
+  process.env.GITHUB_COPILOT_PROVIDER_BASE_URL = `  ${baseUrl}///  `
+  expect(copilotBaseUrl(proxyState)).toBe(baseUrl)
+
+  process.env.COPILOT_API_OAUTH_APP = "opencode"
+  expect(copilotBaseUrl(proxyState)).toBe(baseUrl)
+
+  process.env.COPILOT_API_ENTERPRISE_URL = "company.ghe.com"
+  expect(copilotBaseUrl(proxyState)).toBe(baseUrl)
+})
+
+test("uses the discovered Copilot API URL when the upstream override is blank", () => {
+  process.env.GITHUB_COPILOT_PROVIDER_BASE_URL = "   "
+  expect(copilotBaseUrl(proxyState)).toBe(proxyState.copilotApiUrl)
 })
 
 test("prepareMessageProxyHeaders uses the captured casing and GitHub credentials", () => {
